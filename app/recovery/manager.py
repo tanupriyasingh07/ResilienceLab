@@ -180,6 +180,22 @@ class RecoveryManager:
 
         return True
 
+    def release_probe(self, item_id: str):
+        """
+        Release an abandoned HALF_OPEN probe without
+        recording a recovery failure.
+        """
+        state = self.get_state(item_id)
+        breaker = self.get_breaker(item_id)
+
+        if state is None or breaker is None:
+            raise KeyError(f"Unknown recovery item: {item_id}")
+
+        breaker.release_probe()
+
+        state.circuit_state = breaker.state.value
+        state.circuit_opened_at = breaker.opened_at
+
     def record_success(self, item_id: str):
         state = self.get_state(item_id)
         breaker = self.get_breaker(item_id)

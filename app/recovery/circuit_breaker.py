@@ -58,6 +58,15 @@ class CircuitBreaker:
 
             return False
 
+    def release_probe(self) -> None:
+        """
+        Release an abandoned HALF_OPEN probe without
+        recording it as a recovery failure.
+        """
+        with self._lock:
+            if self.state == CircuitState.HALF_OPEN:
+                self.probe_in_progress = False
+
     def record_success(self) -> None:
         with self._lock:
             self.failure_count = 0

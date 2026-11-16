@@ -570,9 +570,25 @@ async def auto_recovery():
                     recovered = await recovery_executor.execute(
                         perform_docker_recovery
                     )
+
+                except asyncio.CancelledError:
+                    # Cancellation is not an infrastructure failure.
+                    recovery_manager.release_probe(node_id)
+
+                    # Persist the released probe state.
+                    await asyncio.to_thread(
+                        save_recovery_state,
+                        node_id,
+                        "node",
+                        recovery_state.to_record()
+                    )
+
+                    raise
+
                 except Exception as error:
                     recovered = False
                     recovery_error = error
+
                 finally:
                     RECOVERY_DURATION.labels(node_id).observe(
                         time.perf_counter() - recovery_started_at

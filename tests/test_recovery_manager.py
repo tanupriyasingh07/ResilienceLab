@@ -330,3 +330,39 @@ def test_successful_half_open_probe_resets_recovery_cycle():
     assert state.consecutive_failures == 0
     assert state.circuit_state == "closed"
     assert state.next_retry_at is None
+
+def test_release_half_open_probe_without_recording_failure():
+    current_time = [1000.0]
+    manager = RecoveryManager(clock=lambda: current_time[0])
+
+    state = RecoveryState(
+        "node-1",
+        "node",
+        retry_count=5,
+        consecutive_failures=3,
+        circuit_state="open",
+        circuit_opened_at=1000.0,
+    )
+
+    manager.register(state)
+    manager.schedule_retry("node-1")
+
+    current_time[0] = 1030.0
+
+    assert manager.can_attempt_recovery("node-1") is True
+    assert state.circuit_state == "half_open"
+
+    breaker = manager.get_breaker("node-1")
+    assert breaker.probe_in_progress is True
+
+    failure_count_before = state.consecutive_failures
+
+    manager.release_probe("node-1")
+
+    assert state.circuit_state == "half_open"
+    assert breaker.probe_in_progress is False
+    assert state.consecutive_failures == failure_count_before
+
+    # The next eligible attempt can acquire the probe.
+    assert manager.can_attempt_recovery("node-1") is True
+    assert breaker.probe_in_progress is True

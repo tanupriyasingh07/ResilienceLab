@@ -131,3 +131,32 @@ def test_half_open_allows_only_one_concurrent_probe():
 
     assert sum(results) == 1
     assert breaker.state == CircuitState.HALF_OPEN
+
+def test_half_open_probe_can_be_released_without_failure():
+    current_time = [100.0]
+
+    breaker = CircuitBreaker(
+        failure_threshold=1,
+        reset_timeout=5,
+        clock=lambda: current_time[0],
+    )
+
+    breaker.record_failure()
+
+    current_time[0] = 106.0
+
+    assert breaker.allow_request() is True
+    assert breaker.state == CircuitState.HALF_OPEN
+    assert breaker.probe_in_progress is True
+
+    failure_count_before = breaker.failure_count
+
+    breaker.release_probe()
+
+    assert breaker.state == CircuitState.HALF_OPEN
+    assert breaker.probe_in_progress is False
+    assert breaker.failure_count == failure_count_before
+
+    # A new probe should now be allowed.
+    assert breaker.allow_request() is True
+    assert breaker.probe_in_progress is True

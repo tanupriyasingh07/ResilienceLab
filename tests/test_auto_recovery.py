@@ -430,3 +430,92 @@ def test_auto_recovery_executes_probe_after_circuit_cooldown(monkeypatch):
         assert get_recovery_duration_count("node-1") == duration_count_before + 1
 
     asyncio.run(scenario())
+
+def test_auto_recovery_releases_half_open_probe_on_cancellation(monkeypatch):
+    async def scenario():
+        current_time = [1030.0]
+        manager = RecoveryManager(clock=lambda: current_time[0])
+
+        state = RecoveryState(
+            "node-1",
+            "node",
+            retry_count=5,
+            consecutive_failures=3,
+            circuit_state="open",
+            circuit_opened_at=1000.0,
+        )
+
+        manager.register(state)
+        manager.schedule_retry("node-1")
+
+        main.recovery_manager = manager
+        monkeypatch.setattr(main, "services", {})
+        monkeypatch.setattr(
+            main,
+            "nodes",
+            {
+                "node-1": {
+                    "name": "Server Node 1",
+                    "status": "failed",
+                    "requests": 0,
+                    "failed_at": 900.0,
+                    "restarts": 0,
+                }
+            },
+        )
+        monkeypatch.setattr(
+            main,
+            "node_recovery_locks",
+            {"node-1": asyncio.Lock()},
+        )
+        monkeypatch.setattr(
+            main,
+            "get_docker_node_status",
+            lambda node_id: "failed",
+        )
+        monkeypatch.setattr(main, "log_event", lambda *args: None)
+
+        persisted_states = []
+
+        monkeypatch.setattr(
+            main,
+            "save_recovery_state",
+            lambda *args: persisted_states.append(args),
+        )
+
+        started = asyncio.Event()
+
+        class BlockingExecutor:
+            async def execute(self, callback):
+                started.set()
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(
+            main,
+            "recovery_executor",
+            BlockingExecutor(),
+        )
+
+        recovery_task = asyncio.create_task(main.auto_recovery())
+
+        await asyncio.wait_for(started.wait(), timeout=3)
+
+        breaker = manager.get_breaker("node-1")
+
+        assert breaker.state.value == "half_open"
+        assert breaker.probe_in_progress is True
+
+        failure_count_before = state.consecutive_failures
+
+        recovery_task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await recovery_task
+
+        assert breaker.state.value == "half_open"
+        assert breaker.probe_in_progress is False
+        assert state.consecutive_failures == failure_count_before
+        assert state.next_retry_at == 1030.0
+        assert persisted_states
+
+    asyncio.run(scenario())

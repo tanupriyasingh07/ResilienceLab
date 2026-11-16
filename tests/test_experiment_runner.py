@@ -1,6 +1,7 @@
 
 import asyncio
 import pytest
+import threading
 
 from app.experiments.runner import ExperimentRunner
 
@@ -265,3 +266,69 @@ async def test_cancelled_experiment_is_recorded_and_cancellation_propagates():
     assert experiment["completed_at"] is not None
     assert "cancel" in experiment["error"].lower()
     assert runner._running is False
+
+@pytest.mark.anyio
+async def test_cancelled_during_repository_create_is_recorded():
+    repository = FakeRepository()
+    manager = FakeRecoveryManager()
+
+    create_started = threading.Event()
+    release_create = threading.Event()
+    create_finished = threading.Event()
+
+    original_create = repository.create
+
+    def blocking_create(experiment):
+        create_started.set()
+
+        if not release_create.wait(timeout=5):
+            raise TimeoutError("Repository create timed out")
+
+        try:
+            original_create(experiment)
+        finally:
+            create_finished.set()
+
+    repository.create = blocking_create
+
+    runner = ExperimentRunner(
+        repository,
+        manager,
+        lambda node_id: asyncio.sleep(0),
+        lambda node_id: "healthy",
+    )
+
+    task = asyncio.create_task(
+        runner.run("Create Cancellation Test", "node-1")
+    )
+
+    try:
+        started = await asyncio.wait_for(
+            asyncio.to_thread(create_started.wait),
+            timeout=3,
+        )
+        assert started
+
+        task.cancel()
+        release_create.set()
+
+        finished = await asyncio.wait_for(
+            asyncio.to_thread(create_finished.wait),
+            timeout=3,
+        )
+        assert finished
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert len(repository.records) == 1
+
+        experiment = next(iter(repository.records.values()))
+
+        assert experiment["status"] == "failed"
+        assert experiment["outcome"] == "cancelled"
+
+    finally:
+        release_create.set()
+        if not task.done():
+            task.cancel()

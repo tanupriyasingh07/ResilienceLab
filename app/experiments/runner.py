@@ -107,12 +107,21 @@ class ExperimentRunner:
             "result": {},
         }
 
-        await asyncio.to_thread(
-            self.repository.create,
-            experiment,
+        # Keep the database creation operation alive if the
+        # experiment task is cancelled while creation is in progress.
+        create_task = asyncio.create_task(
+            asyncio.to_thread(
+                self.repository.create,
+                experiment,
+            )
         )
 
+        record_created = False
+
         try:
+            await asyncio.shield(create_task)
+            record_created = True
+
             injection_result = await self.inject_failure(target_node)
 
             if (
@@ -193,6 +202,14 @@ class ExperimentRunner:
                 },
             )
         except asyncio.CancelledError:
+            # If cancellation happened during repository creation,
+            # wait for the background DB operation to finish first.
+            try:
+                await asyncio.shield(create_task)
+            except Exception:
+                # Creation itself failed; there may be no record to update.
+                pass
+
             duration = time.perf_counter() - started_clock
 
             await asyncio.to_thread(
@@ -212,6 +229,9 @@ class ExperimentRunner:
             )
             raise
         except Exception as error:
+            if not record_created:
+                raise
+
             duration = time.perf_counter() - started_clock
 
             await asyncio.to_thread(
