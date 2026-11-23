@@ -1,4 +1,5 @@
-﻿def test_get_nodes_returns_three_nodes(client, monkeypatch):
+﻿import pytest
+def test_get_nodes_returns_three_nodes(client, monkeypatch):
     import app.main as main
 
     monkeypatch.setattr(
@@ -105,3 +106,36 @@ def test_fail_node_returns_500_on_docker_error(client, monkeypatch):
     response = client.post("/api/nodes/node-1/fail")
 
     assert response.status_code == 500
+
+def test_recovery_health_check_reports_docker_unavailable(monkeypatch):
+    import app.main as main
+    import docker
+
+    def unavailable(name):
+        raise docker.errors.DockerException("Docker daemon unavailable")
+
+    monkeypatch.setattr(
+        main.docker_client.containers,
+        "get",
+        unavailable
+    )
+
+    with pytest.raises(docker.errors.DockerException):
+        main.get_recovery_node_status("node-1")
+
+
+def test_recovery_health_check_reports_missing_container(monkeypatch):
+    import app.main as main
+    import docker
+    from types import SimpleNamespace
+
+    def missing(name):
+        raise docker.errors.NotFound("Container not found")
+
+    fake_docker = SimpleNamespace(
+        containers=SimpleNamespace(get=missing)
+    )
+
+    monkeypatch.setattr(main, "docker_client", fake_docker)
+
+    assert main.get_recovery_node_status("node-1") == "failed"

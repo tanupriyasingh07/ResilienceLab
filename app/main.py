@@ -114,6 +114,49 @@ def get_docker_node_status(node_id):
     except Exception:
         return "failed"
 
+def get_recovery_node_status(node_id):
+    """
+    Return recovery-specific node health.
+
+    Docker infrastructure errors are propagated so the recovery
+    loop can distinguish them from actual node failures.
+    """
+    container_name = NODE_CONTAINER_NAMES[node_id]
+
+    try:
+        container = docker_client.containers.get(container_name)
+        container.reload()
+
+    except docker.errors.NotFound:
+        return "failed"
+
+    # Docker API/daemon errors intentionally propagate.
+    if container.status != "running":
+        return "failed"
+
+    request = urllib.request.Request(
+        f"http://{container_name}:9000/health",
+        headers={"Connection": "close"}
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=1.5) as response:
+            if response.status != 200:
+                return "failed"
+
+            health_data = json.loads(
+                response.read().decode("utf-8")
+            )
+
+            return (
+                "healthy"
+                if health_data.get("status") == "healthy"
+                else "failed"
+            )
+
+    except (urllib.error.URLError, TimeoutError, ValueError):
+        return "failed"
+
 
 
 
@@ -448,10 +491,18 @@ async def auto_recovery():
 
             async with node_recovery_locks[node_id]:
 
-                actual_status = await asyncio.to_thread(
-                    get_docker_node_status,
-                    node_id
-                )
+                try:
+                    actual_status = await asyncio.to_thread(
+                        get_recovery_node_status,
+                        node_id
+                    )
+
+                except (docker.errors.DockerException, OSError) as error:
+                    await async_log_event(
+                        node_id,
+                        f"Docker infrastructure unavailable; recovery deferred: {error}"
+                    )
+                    continue
 
                 recovery_state = recovery_manager.get_state(node_id)
 

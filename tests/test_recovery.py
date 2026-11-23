@@ -1,4 +1,5 @@
-﻿def test_recover_failed_service(client):
+﻿
+def test_recover_failed_service(client):
     client.post("/api/services/api-server/fail")
 
     response = client.post("/api/services/api-server/recover")
@@ -26,6 +27,7 @@ def test_recovery_increments_restart_count(client):
 
     assert after == before + 1
 
+
 def test_manual_recovery_starts_stopped_container(client, monkeypatch):
     import app.main as main
     from unittest.mock import MagicMock
@@ -36,8 +38,10 @@ def test_manual_recovery_starts_stopped_container(client, monkeypatch):
     monkeypatch.setattr(
         main.docker_client.containers,
         "get",
-        lambda name: container
+        lambda name: container,
+        raising=False
     )
+
     monkeypatch.setattr(
         main,
         "get_docker_node_status",
@@ -65,6 +69,7 @@ def test_manual_recovery_restarts_running_unhealthy_container(client, monkeypatc
     health_checks = iter(["unhealthy", "healthy"])
 
     monkeypatch.setattr(main, "docker_client", docker_mock)
+
     monkeypatch.setattr(
         main,
         "get_docker_node_status",

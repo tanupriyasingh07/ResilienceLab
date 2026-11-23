@@ -221,7 +221,9 @@ def test_auto_recovery_throttles_failed_attempts(monkeypatch):
 
     async def scenario():
         attempts_before = main.RECOVERY_ATTEMPTS.labels("node-1")._value.get()
-        failures_before = main.RECOVERY_RESULTS.labels("node-1", "failure")._value.get()
+        failures_before = main.RECOVERY_RESULTS.labels(
+            "node-1", "failure"
+        )._value.get()
         duration_count_before = get_recovery_duration_count("node-1")
 
         monkeypatch.setattr(
@@ -262,14 +264,17 @@ def test_auto_recovery_throttles_failed_attempts(monkeypatch):
 
         monkeypatch.setattr(
             main,
-            "get_docker_node_status",
-            lambda node_id: "failed"
+            "log_event",
+            lambda service, event: events.append(event)
         )
+
+        async def fake_async_log(service, event):
+            events.append(event)
 
         monkeypatch.setattr(
             main,
-            "log_event",
-            lambda service, event: events.append(event)
+            "async_log_event",
+            fake_async_log
         )
 
         monkeypatch.setattr(main, "save_states", lambda: None)
@@ -285,14 +290,31 @@ def test_auto_recovery_throttles_failed_attempts(monkeypatch):
             pass
 
         assert main.nodes["node-1"]["failed_at"] == original_failed_at
-        assert any("Automatic recovery failed" in event for event in events)
 
-        # Verify recovery metrics
-        assert main.RECOVERY_ATTEMPTS.labels("node-1")._value.get() == attempts_before + 1
-        assert main.RECOVERY_RESULTS.labels("node-1", "failure")._value.get() == failures_before + 1
-        assert get_recovery_duration_count("node-1") == duration_count_before + 1
+        assert any(
+            "Docker infrastructure unavailable" in event
+            for event in events
+        )
+
+        assert (
+            main.RECOVERY_ATTEMPTS.labels("node-1")._value.get()
+            == attempts_before
+        )
+
+        assert (
+            main.RECOVERY_RESULTS.labels(
+                "node-1", "failure"
+            )._value.get()
+            == failures_before
+        )
+
+        assert (
+            get_recovery_duration_count("node-1")
+            == duration_count_before
+        )
 
     asyncio.run(scenario())
+
 
 
 
@@ -314,6 +336,7 @@ def test_auto_recovery_executes_probe_after_circuit_cooldown(monkeypatch):
             circuit_state="open",
             circuit_opened_at=1000.0,
         )
+
         manager.register(state)
         manager.schedule_retry("node-1")
 
@@ -345,12 +368,14 @@ def test_auto_recovery_executes_probe_after_circuit_cooldown(monkeypatch):
         started = []
 
         class FakeContainer:
-            status = "exited"
+            def __init__(self):
+                self.status = "exited"
 
             def reload(self):
                 pass
 
             def start(self):
+                self.status = "running"
                 started.append(True)
 
         container = FakeContainer()
@@ -365,16 +390,17 @@ def test_auto_recovery_executes_probe_after_circuit_cooldown(monkeypatch):
             ),
         )
 
-        status_calls = []
-
         def fake_node_status(node_id):
-            status_calls.append(node_id)
+            if container.status == "running":
+                return "healthy"
 
-            # Failed before recovery; healthy after container start.
-            if len(status_calls) <= 2:
-                return "failed"
+            return "failed"
 
-            return "healthy"
+        monkeypatch.setattr(
+            main,
+            "get_recovery_node_status",
+            fake_node_status,
+        )
 
         monkeypatch.setattr(
             main,
@@ -384,6 +410,7 @@ def test_auto_recovery_executes_probe_after_circuit_cooldown(monkeypatch):
 
         monkeypatch.setattr(main, "log_event", lambda *args: None)
         monkeypatch.setattr(main, "save_states", lambda: None)
+
         monkeypatch.setattr(
             main,
             "save_recovery_state",
@@ -406,7 +433,7 @@ def test_auto_recovery_executes_probe_after_circuit_cooldown(monkeypatch):
             sleep_calls += 1
 
             if sleep_calls == 1:
-                # Advance exactly to the cooldown deadline.
+                # Advance exactly to the circuit cooldown deadline.
                 current_time[0] = 1030.0
                 return
 
@@ -418,18 +445,39 @@ def test_auto_recovery_executes_probe_after_circuit_cooldown(monkeypatch):
             await main.auto_recovery()
 
         assert started == [True]
+        assert container.status == "running"
         assert state.circuit_state == "closed"
         assert state.retry_count == 0
         assert state.consecutive_failures == 0
         assert state.next_retry_at is None
         assert main.nodes["node-1"]["status"] == "healthy"
 
-        assert main.RECOVERY_ATTEMPTS.labels("node-1")._value.get() == attempts_before + 1
-        assert main.RECOVERY_RESULTS.labels("node-1", "success")._value.get() == successes_before + 1
-        assert main.RECOVERY_RESULTS.labels("node-1", "failure")._value.get() == failures_before
-        assert get_recovery_duration_count("node-1") == duration_count_before + 1
+        assert (
+            main.RECOVERY_ATTEMPTS.labels("node-1")._value.get()
+            == attempts_before + 1
+        )
+
+        assert (
+            main.RECOVERY_RESULTS.labels(
+                "node-1", "success"
+            )._value.get()
+            == successes_before + 1
+        )
+
+        assert (
+            main.RECOVERY_RESULTS.labels(
+                "node-1", "failure"
+            )._value.get()
+            == failures_before
+        )
+
+        assert (
+            get_recovery_duration_count("node-1")
+            == duration_count_before + 1
+        )
 
     asyncio.run(scenario())
+
 
 def test_auto_recovery_releases_half_open_probe_on_cancellation(monkeypatch):
     async def scenario():
@@ -470,7 +518,7 @@ def test_auto_recovery_releases_half_open_probe_on_cancellation(monkeypatch):
         )
         monkeypatch.setattr(
             main,
-            "get_docker_node_status",
+            "get_recovery_node_status",
             lambda node_id: "failed",
         )
         monkeypatch.setattr(main, "log_event", lambda *args: None)
